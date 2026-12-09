@@ -1,4 +1,5 @@
 # frozen_string_literal: true
+require 'open3'
 require_relative 'privacy_accessed_api'
 
 module Danger
@@ -25,9 +26,7 @@ module Danger
     #
     def report
       privacy_accessed_apis = read_privacy_accessed_api_file
-      active_files = (git.modified_files + git.added_files).uniq
-      swift_files = active_files.select { |file| file.end_with?('.swift') }
-      swift_files.each do |filename|
+      changed_swift_files.each do |filename|
         file = File.read(filename)
         lines = file.lines
         lines.each do |line|
@@ -42,6 +41,17 @@ module Danger
     end
 
     private
+
+    def changed_swift_files
+      diff = git.diff
+      # Treat renames as deletions and additions so only destination paths are scanned.
+      paths, error, status = Open3.capture3(
+        'git', 'diff', '--no-renames', '--name-only', '--diff-filter=AMT', '-z', diff.from, diff.to, '--'
+      )
+      raise "Could not list changed files: #{error.strip}" unless status.success?
+
+      paths.split("\0").select { |path| path.end_with?('.swift') && File.file?(path) }
+    end
 
     def read_privacy_accessed_api_file
       apis = []
