@@ -1,47 +1,50 @@
 # frozen_string_literal: true
 
-require File.expand_path("spec_helper", __dir__)
+require 'danger'
+require 'open3'
+require 'tmpdir'
+require_relative '../lib/privacymanifest/plugin'
 
-module Danger
-  describe Danger::DangerPrivacymanifest do
-    it "should be a plugin" do
-      expect(Danger::DangerPrivacymanifest.new(nil)).to be_a Danger::Plugin
-    end
+RSpec.describe Danger::DangerPrivacymanifest do
+  it 'scans renamed, modified, and added Swift paths and skips deleted files' do
+    Dir.mktmpdir do |directory|
+      Dir.chdir(directory) do
+        run_git('init', '--quiet')
+        run_git('config', 'user.name', 'RSpec')
+        run_git('config', 'user.email', 'rspec@example.invalid')
+        File.write('Before.swift', "let renamedTimestamp = file.creationDate\n")
+        File.write('Modified.swift', "let timestamp = nil\n")
+        File.write('Deleted.swift', "let removedTimestamp = file.creationDate\n")
+        run_git('add', '.')
+        run_git('commit', '--quiet', '-m', 'Base')
+        base = run_git('rev-parse', 'HEAD').strip
 
-    #
-    # You should test your custom attributes and methods here
-    #
-    describe "with Dangerfile" do
-      before do
-        @dangerfile = testing_dangerfile
-        @my_plugin = @dangerfile.privacymanifest
+        renamed = '更新 Swift.swift'
+        File.rename('Before.swift', renamed)
+        File.write('Modified.swift', "let timestamp = file.creationDate\n")
+        File.write('Added.swift', "let addedTimestamp = file.creationDate\n")
+        File.delete('Deleted.swift')
+        run_git('add', '-A')
+        run_git('commit', '--quiet', '-m', 'Change Swift files')
 
-        # mock the PR data
-        # you can then use this, eg. github.pr_author, later in the spec
-        json = File.read("#{File.dirname(__FILE__)}/support/fixtures/github_pr.json") # example json: `curl https://api.github.com/repos/danger/danger-plugin-template/pulls/18 > github_pr.json`
-        allow(@my_plugin.github).to receive(:pr_json).and_return(json)
-      end
+        plugin = described_class.new(nil)
+        allow(plugin).to receive(:git).and_return(double(diff: Git.open(directory).diff(base, 'HEAD')))
+        allow(plugin).to receive(:warn)
 
-      # Some examples for writing tests
-      # You should replace these with your own.
+        plugin.report
 
-      it "Warns on a monday" do
-        monday_date = Date.parse("2016-07-11")
-        allow(Date).to receive(:today).and_return monday_date
-
-        @my_plugin.warn_on_mondays
-
-        expect(@dangerfile.status_report[:warnings]).to eq(["Trying to merge code on a Monday"])
-      end
-
-      it "Does nothing on a tuesday" do
-        monday_date = Date.parse("2016-07-12")
-        allow(Date).to receive(:today).and_return monday_date
-
-        @my_plugin.warn_on_mondays
-
-        expect(@dangerfile.status_report[:warnings]).to eq([])
+        expect(plugin).to have_received(:warn).exactly(3).times
+        [renamed, 'Modified.swift', 'Added.swift'].each do |path|
+          expect(plugin).to have_received(:warn).with(a_string_including('creationDate'), file: path, line: 1)
+        end
       end
     end
+  end
+
+  def run_git(*arguments)
+    output, error, status = Open3.capture3('git', *arguments)
+    raise error unless status.success?
+
+    output
   end
 end
